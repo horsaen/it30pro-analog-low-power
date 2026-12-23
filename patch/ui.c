@@ -959,15 +959,41 @@ void c_read(u8 *record, int set_before)
     obj *w[W_COUNT];
 
     own();
-    if (!main_screen_up())
+    if (!main_screen_up()) {
+#ifdef KEEP_STOCK_LOCK
+        /* Allow 2s hold-SET to lock/unlock with the padlock overlay on Gr/RX screens too. */
+        if (SCREEN_NO == 1 || SCREEN_NO == 2) {
+            if (record[0xE] == 1 && !set_before) {
+                OWN->set_at = NOW;
+                OWN->set_used = 0;
+            } else if (record[0xE] == 1 && !OWN->set_used && NOW - OWN->set_at >= 2000) {
+                OWN->set_used = 1;
+                FW(0x0808FDBE, void, void)();
+            }
+        }
+#endif
         return;                                /* another screen: nothing here is ours */
+    }
     active = !talking() && FLASH_MODE == 1;
     if (!active) {
         no_game();
         OWN->sel = OWN->page = OWN->line = 0;  /* next time M starts at the power again */
+#ifdef KEEP_STOCK_LOCK
+        if (record[0xE] == 1 && !set_before) {
+            OWN->set_at = NOW;
+            OWN->set_used = 0;
+        } else if (record[0xE] == 1 && !OWN->set_used && NOW - OWN->set_at >= 2000) {
+            OWN->set_used = 1;
+            FW(0x0808FDBE, void, void)();
+        }
+#endif
     } else if (record[0xE] == 1 && !set_before) {  /* SET just went down */
         OWN->set_at = NOW;
+#ifdef KEEP_STOCK_LOCK
+        OWN->set_used = 0;
+#else
         OWN->set_used = LOCKED != 0;           /* locked: this press is Godox's, to unlock */
+#endif
 #ifndef NO_BOUNCE
         if (OWN->set_used)
             ;
@@ -983,10 +1009,19 @@ void c_read(u8 *record, int set_before)
         }
 #endif
     } else if (record[0xE] == 1) {             /* SET held */
+#ifndef KEEP_STOCK_LOCK
         if (!OWN->set_used && !LOCKED && NOW - OWN->set_at >= HOLD_MS) {
             OWN->set_used = 1;
             flip(!OWN->page);                  /* the settings, or back: no swipe needed */
         }
+#else
+        if (!OWN->set_used && NOW - OWN->set_at >= 2000) {
+            OWN->set_used = 1;
+            FW(0x0808FDBE, void, void)();
+        } else if (LOCKED) {
+            OWN->set_used = 1;                 /* Godox locked on this hold: don't step on release */
+        }
+#endif
     } else if (set_before && !OWN->set_used && !LOCKED) {   /* let go before that: one step */
         OWN->set_used = 1;
         if (OWN->page)

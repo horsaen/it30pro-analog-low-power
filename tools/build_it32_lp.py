@@ -430,6 +430,34 @@ lp_lamp_touch_route:
     pop     {r4, r5}
     b.w     lamp_touch_done
 
+.section .text.lp_lock_card_tap, "ax", %progbits
+.global lp_lock_card_tap
+.thumb_func
+lp_lock_card_tap:
+    bl      lock_toggle_fn
+    b.w     drawer_tap_done
+
+.section .text.lp_lock_or_stock, "ax", %progbits
+.global lp_lock_or_stock
+.thumb_func
+lp_lock_or_stock:
+    cmp     r0, #3
+    bne     1f
+    b.w     lock_toggle_fn
+1:
+    b.w     stock_080a3aca
+
+.section .text.lp_txrx_wide, "ax", %progbits
+.global lp_txrx_wide
+.thumb_func
+lp_txrx_wide:
+    movw    r0, #300
+    str     r0, [sp]
+    strd    r7, r6, [sp, #4]
+    movs    r3, #0xf3
+    movs    r2, #0x0a
+    b.w     txrx_wide_resume
+
 .section .text.lp_lamp_knob, "ax", %progbits
 .global lp_lamp_knob
 .thumb_func
@@ -682,49 +710,35 @@ def build(stop=6, iso_thirds=6, output=None, verify_only=False):
     write(0x080A263E, bytes.fromhex("00207047"), "Gr disable wheel wrap", bytes.fromhex("10b5a6f7"))
     write(0x080A28EE, bytes.fromhex("00207047"), "Gr disable infinite scroll", bytes.fromhex("88b17949"))
 
-    # Remove LINK functionality (hide card + disable activation)
-    write(0x08015E60, branch(0x08015E60, 0x08015D26), "link card tap -> return",
-          bytes.fromhex("95f04cb9"))
-    # Completely skip creating Link (+0xf4) and Preset (+0x54) cards in drawer,
-    # and move TX/RX wireless card (+0x74) into Row 2 right slot (x=0xa5, y=0xa2).
-    write(0x080160EC, branch(0x080160EC, 0x08016154), "skip Link card creation",
-          bytes.fromhex("cdf80080"))
+    # Restore stock padlock card (+0xf4, glyph U+E6B0) in place of Link, keep Preset (+0x54)
+    # completely deleted, and center TX/RX (+0x74) as a full-width card (x=10..310, y=0xf3)
+    # above All-Shoot OFF & Step (y=0x144).
+    write(0x0801614A, bytes.fromhex("9ca1"), "point lock card label at U+E6B0 padlock glyph",
+          bytes.fromhex("94a1"))
+    write(0x08016150, branch(0x08016150, 0x0804AB8C, True), "draw padlock glyph U+E6B0 on lock card",
+          bytes.fromhex("8df075fe"))
     write(0x080162D6, branch(0x080162D6, 0x0801633A), "skip Preset card creation",
           bytes.fromhex("cdf80080"))
-    write(0x080161C0, bytes.fromhex("a223"), "move TX/RX card y 0xf3 -> 0xa2",
-          bytes.fromhex("f323"))
-    # Move All-Shoot and Step cards up from Row 4 (y=0x144) to Row 3 (y=0x0f3)
-    # directly below Model Lamp and TX/RX with no empty row gap.
-    write(0x0808DCE0, bytes.fromhex("f32300bf"), "move All-Shoot & Step y 0x144 -> 0xf3",
-          bytes.fromhex("4ff4a273"))
-    write(0x080A0854, bytes.fromhex("f32300bf"), "move All-Shoot & Step alt y 0x144 -> 0xf3",
-          bytes.fromhex("40f24413"))
-    # Skip lv_obj_clear_flag on the deleted Preset (+0x54) and Link (+0xf4) cards
+    # Skip lv_obj_clear_flag, lv_group_add_obj, and lv_obj_add_event_cb on deleted Preset (+0x54) only
     write(0x08016452, bytes.fromhex("00bf" * 5), "skip clear_flag on deleted Preset card",
           bytes.fromhex("40f20441606d35f031fe"))
-    write(0x0801647A, bytes.fromhex("00bf" * 6), "skip clear_flag on deleted Link card",
-          bytes.fromhex("40f20441d4f8f40035f01cfe"))
-    # Skip lv_group_add_obj and lv_obj_add_event_cb on the deleted Preset (+0x54) and Link (+0xf4) cards
     write(0x080164A2, bytes.fromhex("00bf" * 3), "skip group_add on deleted Preset card",
           bytes.fromhex("606d32f0b2f8"))
-    write(0x080164BA, bytes.fromhex("00bf" * 4), "skip group_add on deleted Link card",
-          bytes.fromhex("d4f8f40032f0a5f8"))
     write(0x080164F8, bytes.fromhex("00bf" * 6), "skip event_cb on deleted Preset card",
           bytes.fromhex("00231a462349606d35f0f6f8"))
-    write(0x08016528, bytes.fromhex("00bf" * 7), "skip event_cb on deleted Link card",
-          bytes.fromhex("00231a461749d4f8f40035f0ddf8"))
-    # Skip adding deleted Link (+0xf4) and Preset (+0x54) cards to drawer focus groups
-    write(0x0803E102, bytes.fromhex("00bf" * 9), "skip focus_group add 1 for deleted Link & Preset",
-          bytes.fromhex("d5f8f41020680af012f9696d206852f0d3fe"))
-    write(0x0803E07A, bytes.fromhex("00bf" * 5), "skip focus_group add 2 for deleted Link",
-          bytes.fromhex("d4f8f41028680af056f9"))
+    # Skip adding deleted Preset (+0x54) to drawer focus groups (keep padlock +0xf4!)
+    write(0x0803E10C, bytes.fromhex("00bf" * 4), "skip focus_group add 1 for deleted Preset",
+          bytes.fromhex("696d206852f0d3fe"))
     write(0x0803E09E, bytes.fromhex("00bf" * 4), "skip focus_group add 2 for deleted Preset",
           bytes.fromhex("616d28680af045f9"))
-    # Skip updating deleted Preset (+0x54) and Link (+0xf4) cards in drawer refresh
+    # Skip updating deleted Preset (+0x54) and Link overwrite (+0xf4) in drawer refresh
     write(0x0803B306, bytes.fromhex("00bf00bf"), "skip refresh for deleted Preset card",
           bytes.fromhex("daf723fe"))
-    write(0x0803B3CC, bytes.fromhex("00bf00bf"), "skip refresh for deleted Link card",
+    write(0x0803B3CC, bytes.fromhex("00bf00bf"), "keep padlock glyph (skip Link overwrite on refresh)",
           bytes.fromhex("68f037fd"))
+    # Disable Link card updater completely so padlock (+0xf4) keeps its stock U+E6B0 icon everywhere
+    write(0x080A3E3E, bytes.fromhex("704700bf"), "disable Link updater (keep padlock icon)",
+          bytes.fromhex("70b541f6"))
 
     # Revert Chinese boot splash overlay ('固件改编-汪洋') to stock splash
     write(0x0802D6F2, branch(0x0802D6F2, 0x0805B6F4, True), "splash 1 -> stock",
@@ -793,7 +807,7 @@ def build(stop=6, iso_thirds=6, output=None, verify_only=False):
                 "-Wall", "-Wextra", "-Werror",
                 "-include", str(HERE / "models/iT32_V1.18_lp.h"),
                 f"-DDEFAULT_STOP={stop}", f"-DISO_THIRDS={iso_thirds}", "-DVERSION=27",
-                "-DNO_BOUNCE", "-DLOW_POWER_512", "-DSTOCK_FONTS",
+                "-DNO_BOUNCE", "-DLOW_POWER_512", "-DSTOCK_FONTS", "-DKEEP_STOCK_LOCK",
                 "-c", str(HERE / "patch/ui.c"), "-o", str(t / "ui.o"),
             ],
             cwd=t, check=True,
@@ -861,6 +875,10 @@ def build(stop=6, iso_thirds=6, output=None, verify_only=False):
             "lamp_touch_slider": 0x0808FB2E,
             "lamp_touch_vscroll": 0x0808FADA,
             "lamp_touch_done": 0x0808FAEA,
+            "lock_toggle_fn": 0x0808FDBE,
+            "stock_080a3aca": 0x080A3ACA,
+            "drawer_tap_done": 0x08015D26,
+            "txrx_wide_resume": 0x080161C4,
             "card_draw_resume": 0x0801633A,
         }
         ld = "".join(f"{k} = {v:#x};\n" for k, v in defs.items()) + "SECTIONS {\n"
@@ -909,6 +927,10 @@ def build(stop=6, iso_thirds=6, output=None, verify_only=False):
     write(0x0808C5F8, branch(0x0808C5F8, syms["lp_lamp_knob"]), "lp_lamp_knob", bytes.fromhex("881eadf8"))
     write(0x0808C15E, branch(0x0808C15E, syms["lp_lamp_scrollbar"]), "lp_lamp_scrollbar", bytes.fromhex("f3d116e1"))
     write(0x0808FA96, branch(0x0808FA96, syms["lp_lamp_touch_route"]), "lp_lamp_touch_route", bytes.fromhex("b2f911c0"))
+    write(0x08015E60, branch(0x08015E60, syms["lp_lock_card_tap"]), "lp_lock_card_tap", bytes.fromhex("95f04cb9"))
+    write(0x080A629A, branch(0x080A629A, syms["lp_lock_or_stock"], True), "lp_lock_or_stock (Gr padlock tap)", bytes.fromhex("fdf716fc"))
+    write(0x080A8F6C, branch(0x080A8F6C, 0x0808FDBE), "Link entry -> padlock toggle", bytes.fromhex("faf7adbd"))
+    write(0x080161B8, branch(0x080161B8, syms["lp_txrx_wide"]), "lp_txrx_wide", bytes.fromhex("cdf80080"))
 
     # 7. Wire it30pro-analog hooks (chained onto Test7 wrappers)
     write(h["SITE_BAND"], branch(h["SITE_BAND"], syms["band"], True),
