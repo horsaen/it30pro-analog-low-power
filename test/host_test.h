@@ -16,12 +16,15 @@ struct obj {
     int cb_code[4], ncb;
 };
 extern unsigned char host_ram[0x2000];
+extern unsigned char host_ccm[0x200];
 extern struct obj *host_obj[0x800];
 void *host_fn(unsigned addr);
-#define RAM8(a)  (host_ram[(a) - 0x20000000])
+#define RAM8(a)  (*((a) >= 0x20000000 ? &host_ram[(a) - 0x20000000] : &host_ccm[(a) - 0x1000FE00]))
 #define OBJ(a)   (host_obj[((a) - 0x20000000) >> 2])
 #define S16(p, at) (*(short *)((unsigned char *)(p) + (at)))
 #define FW(a, ret, ...) ((ret (*)(__VA_ARGS__))host_fn(a))
 #define OWN (&host_own)
+#ifndef NO_BOUNCE
 #define GAME (&host_game)
+#endif
 #define NOW host_now

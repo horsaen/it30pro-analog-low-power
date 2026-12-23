@@ -4,14 +4,26 @@
      set | dial N | swipe up|down | tap X Y | drag X Y DX | power TENTHS | mode 0|1|2
      camera 0|1 | feet 0|1 | rebuild | restart | show TITLE | dump FILE
    show prints the state in words, dump writes the widget tree for tools/render.py. */
-typedef struct { unsigned mark; unsigned char kept[5], sum, sel, page, line, moved; short drag; unsigned char play, film_was, set_used; unsigned set_at; } host_state;
+typedef struct {
+    unsigned mark;
+    unsigned char kept[5], sum, sel, page, line, moved;
+    short drag;
+#ifndef NO_BOUNCE
+    unsigned char play, film_was;
+#endif
+    unsigned char set_used;
+    unsigned set_at;
+} host_state;
 static host_state host_own;
 static unsigned host_now;
+#ifndef NO_BOUNCE
 #include "../patch/bounce.h"
 static game host_game;
+#endif
 #include "../patch/ui.c"
 
 unsigned char host_ram[0x2000];
+unsigned char host_ccm[0x200];
 struct obj *host_obj[0x800];
 static unsigned char indev[0x60];
 static int swipe_dir, saves;
@@ -98,10 +110,12 @@ static int fuzz(int steps)                     /* a monkey at the wheel and SET;
         switch (r % 16) {
         case 0: case 1: case 2: refresh(1); break;
         case 3: swipe_dir = SWIPE_UP; send(MAIN_SCREEN, GESTURE); break;
-        case 4: POWER = (r >> 8) % 71; break;  /* as another mode or a camera may leave it */
+        case 4: POWER = (r >> 8) % (POWER_TENTHS_MAX + 1); break;  /* as another mode or a camera may leave it */
         default: for (int n = (r >> 8) % 6; n >= 0; n--) c_dial(r >> 16 & 1 ? 1 : -1); break;
         }
+#ifndef NO_BOUNCE
         OWN->play = NO_GAME;
+#endif
         refresh(0);
         if (!honest()) {
             wrong++;

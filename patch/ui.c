@@ -33,7 +33,13 @@
  * Addresses: models/<image>.h, one per firmware. entry.S calls c_band, c_read,
  * c_dial, c_menu, c_load and c_pack.
  */
+#ifndef NO_BOUNCE
 #include "bounce.h"
+#else
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+#endif
 typedef struct obj obj;                        /* an LVGL object */
 
 #ifdef HOST_TEST                               /* test/host.c: this file run on a computer */
@@ -83,7 +89,13 @@ enum { P_RADIUS = 0x0B, P_PAD_TOP = 0x10, P_PAD_BOTTOM, P_PAD_LEFT, P_PAD_RIGHT,
 #define TEXT_17  ((const void *)FONT_17)       /* the same set */
 /* OWN_FONT, OWN_FONT_32: tools/mkfont.py, Godox's big digits at 24 and 32 px: space . 0-9 F L O T.
    Their digits are all one width, a point half of it. */
+#ifdef STOCK_FONTS
+/* FONT_24 (0x0806FFD0): full ASCII including '-', 24 px.
+   FONT_33 (0x0807A6E8): monospaced digits (22.94 px) and '.' (11.62 px), 33 px. */
+enum { HALF_24 = 9, HALF_32 = 11 };
+#else
 enum { HALF_24 = 9, HALF_32 = 12 };
+#endif
 
 /* ---- the two looks, RGB565 ------------------------------------------------- */
 typedef struct {
@@ -127,15 +139,21 @@ typedef struct {
     u8 sel, page, line;                        /* where SET has put the selection; 1 = the settings are up, and on which line */
     u8 moved;                                  /* this touch has dragged or swiped: lifting the finger is no tap */
     short drag;                                /* pixels dragged that have not made a step yet */
+#ifndef NO_BOUNCE
     u8 play;                                   /* Bounce: NO_GAME, or OFFERED in the ISO line, or PLAYING */
     u8 film_was;                               /* the film speed as it was when the settings were opened: the way to the game leads past all of them */
+#endif
     u8 set_used;                               /* this press of SET has done its work (or was Godox's, to unlock): letting go does nothing */
     u32 set_at;                                /* when SET went down, on LVGL's clock */
 } state;
 #ifndef HOST_TEST
 #define OWN ((volatile state *)OWN_RAM)
+#ifdef NO_BOUNCE
+_Static_assert(sizeof(state) <= 0x40, "our RAM");
+#else
 #define GAME ((game *)(OWN_RAM + 0x40))
 _Static_assert(sizeof(state) <= 0x40 && 0x40 + sizeof(game) <= 0x200, "our RAM");
+#endif
 #endif
 enum { MARK = 0x69543402 };
 enum { NO_GAME, OFFERED, PLAYING };
@@ -158,17 +176,29 @@ enum { IGNORE_CAMERA = 0x01 };                                 /* kept[4]: ours 
 enum { KEPT = 5 };
 #define save_soon FW(STOCK_SAVE_SOON, void, void)              /* the firmware's own "a setting changed" */
 
+#ifdef LOW_POWER_512
+enum { COLUMNS = 5,                            /* the window: one stop under ... three over */
+       STOP_MIN = 1, STOP_MAX = 9, STOP_LAST = 12,   /* full stops from f/1: marked f/1.4 ... f/22, shown up to f/64 */
+       POWER_MAX = 27,                         /* 1/512, in thirds of a stop under full */
+       POWER_TENTHS_MAX = 100,                 /* accept up to 1/1024 in RAM, clamped to POWER_MAX (90) */
+       COMP_MAX = 9,                           /* three stops */
+       ISO_MIN = 6, ISO_MAX = 30 };
+#else
 enum { COLUMNS = 5,                            /* the window: one stop under ... three over */
        STOP_MIN = 1, STOP_MAX = 9, STOP_LAST = 12,   /* full stops from f/1: marked f/1.4 ... f/22, shown up to f/64 */
        POWER_MAX = 21,                         /* 1/128, in thirds of a stop under full */
+       POWER_TENTHS_MAX = 70,
        COMP_MAX = 9,                           /* three stops */
        ISO_MIN = 6, ISO_MAX = 30 };
+#endif
 
 static void own(void)                          /* before anything else that is called from outside */
 {
     if (OWN->mark != MARK) {
         OWN->kept[0] = OWN->kept[1] = OWN->kept[2] = OWN->kept[3] = OWN->kept[4] = 0;
+#ifndef NO_BOUNCE
         OWN->play = NO_GAME;
+#endif
         OWN->sum = OWN->sel = OWN->page = OWN->line = OWN->moved = 0;
         OWN->drag = 0;
         OWN->mark = MARK;
@@ -211,7 +241,12 @@ static int marked(void)                        /* the marked aperture in full st
 static void mark(int stop) { keep(1, APERTURE, clamp(stop, STOP_MIN, STOP_MAX)); }
 
 /* The firmware's own steps of the power byte, tenths -> thirds. */
-static const u8 LADDER[POWER_MAX] = { 2, 6, 9, 12, 16, 19, 22, 26, 29, 32, 36, 39, 42, 46, 49, 52, 56, 59, 62, 66, 69 };
+static const u8 LADDER[POWER_MAX] = {
+    2, 6, 9, 12, 16, 19, 22, 26, 29, 32, 36, 39, 42, 46, 49, 52, 56, 59, 62, 66, 69
+#ifdef LOW_POWER_512
+    , 72, 76, 79, 82, 86, 89
+#endif
+};
 
 static int power(void)                         /* the flash's power in thirds of a stop under full */
 {
@@ -239,7 +274,7 @@ static void follow(void)
     if (OWN->sel >= ON_DISTANCE) {
         OWN->sum = clamp(whole(OWN->sum), 3 * marked(), 3 * marked() + POWER_MAX);
         set_power(OWN->sum - 3 * marked());
-    } else if (POWER <= 70)
+    } else if (POWER <= POWER_TENTHS_MAX)
         set_power(whole(power()));
 }
 
@@ -248,7 +283,9 @@ static void follow(void)
    the other, and the cells are the sliders' small neighbours. */
 enum { W_PAPER,                                /* covers the stock screen, or all of it below Godox's top bar */
        W_BAR_ISO,                              /* the film speed, written into Godox's top bar */
+#ifndef NO_BOUNCE
        W_STAGE,                                /* Bounce: the whole screen, made last so that it lies on top of everything */
+#endif
        W_TAPE_P,                               /* sliders: the power's ground */
        W_ROW_F, W_ROW_V,                       /* the aperture's and the distance's ground: a table row, or a slider. Child 0: its marked cell, or the shaded stretch */
        W_BOX_P, W_BOX_F, W_BOX_D,              /* the outlines of the three large numbers */
@@ -345,7 +382,9 @@ static const struct { u8 x, y; u16 w; const char *name; } LINE_AT[LINES] = {
 static void c_swipe(void *event);
 static void flip(int up);
 static void c_touch(void *event);
+#ifndef NO_BOUNCE
 static void c_paint(void *event);
+#endif
 
 /* the widgets a finger can work, when touch is on */
 static int is_touchable(int i) { return (i >= W_TAPE_P && i <= W_BOX_D) || i >= W_LINE; }
@@ -397,10 +436,12 @@ static void build(void)
     for (i = 0; i < W_COUNT; i++)
         if (is_touchable(i))
             lv_obj_add_event_cb(w[i], c_touch, ANY_EVENT, 0);
+#ifndef NO_BOUNCE
     w[W_STAGE] = filled(new_box(scr, 0, 0));
     ground(w[W_STAGE], 0);
     place(w[W_STAGE], 0, 0, 320, 172);
     lv_obj_add_event_cb(w[W_STAGE], c_paint, DRAW_MAIN, 0);
+#endif
 
     for (i = 0; i < W_COUNT - 1; i++)
         *user_data(w[i]) = w[i + 1];
@@ -463,8 +504,13 @@ static int show_name(obj *label, const char *name)   /* the same for a name from
 
 static const char *const STOP_NAME[STOP_LAST + 1] = { "1", "1.4", "2", "2.8", "4", "5.6", "8", "11", "16", "22",
     "32", "45", "64" };
-static const char *const POWER_NAME[POWER_MAX + 1] = { "1", "1.3", "1.6", "2", "2.5", "3.2", "4", "5", "6.3", "8",
-    "10", "13", "16", "20", "25", "32", "40", "50", "64", "80", "100", "128" };   /* thirds, written like shutter speeds */
+static const char *const POWER_NAME[POWER_MAX + 1] = {
+    "1", "1.3", "1.6", "2", "2.5", "3.2", "4", "5", "6.3", "8",
+    "10", "13", "16", "20", "25", "32", "40", "50", "64", "80", "100", "128"
+#ifdef LOW_POWER_512
+    , "160", "200", "256", "320", "400", "512"
+#endif
+};   /* thirds, written like shutter speeds */
 
 /* ---- drawing -------------------------------------------------------------- */
 
@@ -472,12 +518,21 @@ static const char *const POWER_NAME[POWER_MAX + 1] = { "1", "1.3", "1.6", "2", "
    middle of a box x, w, its digits' top at y */
 static void group(obj *pre, int pre_w, obj *num, int halves, obj *unit, int unit_w, int x, int w, int y)
 {
+#ifdef STOCK_FONTS
+    int num_w = (halves * 23 + 1) / 2, at = x + (w - pre_w - num_w - unit_w) / 2;
+    if (pre)
+        lv_obj_align(pre, TOP_LEFT, at, y + 14);
+    lv_obj_align(num, TOP_LEFT, at + pre_w, y);
+    if (unit)
+        lv_obj_align(unit, TOP_LEFT, at + pre_w + num_w + 3, y + 16);
+#else
     int num_w = halves * HALF_32, at = x + (w - pre_w - num_w - unit_w) / 2;
     if (pre)
         lv_obj_align(pre, TOP_LEFT, at, y + 13);   /* 32, 20 and 17 px text on one baseline */
     lv_obj_align(num, TOP_LEFT, at + pre_w, y);
     if (unit)
         lv_obj_align(unit, TOP_LEFT, at + pre_w + num_w + 3, y + 15);
+#endif
 }
 
 /* The three large numbers, each in the box x[i], w[i], y[i], h, digits from text_y down. */
@@ -657,7 +712,11 @@ static void draw_sliders(obj **w, const look *c, int p, int cur, int sum)
     }
 }
 
+#ifndef NO_BOUNCE
 static int playing(void) { return OWN->play == PLAYING; }
+#else
+static int playing(void) { return 0; }
+#endif
 
 static void draw_settings(obj **w, const look *c, int iso)
 {
@@ -670,8 +729,12 @@ static void draw_settings(obj **w, const look *c, int iso)
         tint(value, on ? c->ink : c->set);
         switch (i) {
         case LINE_ISO:
+#ifndef NO_BOUNCE
             if (OWN->play == OFFERED) lv_label_set_text(value, "Bounce");
             else                      lv_label_set_text_fmt(value, "%d", iso);
+#else
+            lv_label_set_text_fmt(value, "%d", iso);
+#endif
             break;
         case LINE_STEPS:  lv_label_set_text(value, step() == 3 ? "1 stop" : "1/3 stop"); break;
         case LINE_LAYOUT: lv_label_set_text(value, sliders() ? "Sliders" : "Table"); break;
@@ -705,7 +768,11 @@ static void draw(int active)
 
     collect(w);
     for (i = 0; i < W_COUNT; i++)
+#ifndef NO_BOUNCE
         show(w[i], playing() ? active && i == W_STAGE : active && i != W_STAGE && (i == W_PAPER || (i == W_BAR_ISO ? !whole_screen : (i >= W_LINE) == second)));
+#else
+        show(w[i], active && (i == W_PAPER || (i == W_BAR_ISO ? !whole_screen : (i >= W_LINE) == second)));
+#endif
     show(BTN_MINUS, !active);                  /* the three stock parts that take touch */
     show(BTN_PLUS, !active);
     show(PW_SLIDER, !active);
@@ -757,6 +824,10 @@ static int main_screen_up(void)
 
 static int ours_now(void) { return !talking() && FLASH_MODE == 1 && main_screen_up() && *user_data(VALUE_BOX); }
 
+#ifdef LOW_POWER_512
+int c_analog_active(void) { own(); return ours_now(); }
+#endif
+
 /* ---- changing things ------------------------------------------------------ */
 
 enum { Q_POWER, Q_APERTURE, Q_DISTANCE };
@@ -799,6 +870,7 @@ static void set_comp(int thirds)
     follow();
 }
 
+#ifndef NO_BOUNCE
 /* Bounce. Offered: one click past the highest film speed; SET there starts it. The
    film speed goes back to what it was before all those clicks, whether it was played
    or only found. */
@@ -847,11 +919,15 @@ static void game_time(void)                    /* every 25 ms or so */
     if (GAME->phase == OVER && !over && bounce_score(GAME) > (OWN->kept[3] & BEST))
         keep(3, BEST, bounce_score(GAME));     /* only now: one save a game at the most */
 }
+#else
+static void no_game(void) {}
+#endif
 
 static void change(int line, int dir)          /* one click on a line of the settings */
 {
     switch (line) {
     case LINE_ISO:
+#ifndef NO_BOUNCE
         if (OWN->play == OFFERED) {
             if (dir < 0)
                 OWN->play = NO_GAME;           /* the highest film speed again */
@@ -859,6 +935,9 @@ static void change(int line, int dir)          /* one click on a line of the set
             OWN->play = OFFERED;
         else
             set_film(film() + dir);
+#else
+        set_film(film() + dir);
+#endif
         break;
     case LINE_COMP:   set_comp(comp() + dir * step()); break;
     case LINE_STEPS:  keep(0, THIRDS_ON, ~OWN->kept[0] & THIRDS_ON); follow(); break;   /* back on whole stops at once */
@@ -889,6 +968,7 @@ void c_read(u8 *record, int set_before)
     } else if (record[0xE] == 1 && !set_before) {  /* SET just went down */
         OWN->set_at = NOW;
         OWN->set_used = LOCKED != 0;           /* locked: this press is Godox's, to unlock */
+#ifndef NO_BOUNCE
         if (OWN->set_used)
             ;
         else if (playing()) {                  /* the game fires at once */
@@ -901,6 +981,7 @@ void c_read(u8 *record, int set_before)
             OWN->set_used = 1;
             new_game();
         }
+#endif
     } else if (record[0xE] == 1) {             /* SET held */
         if (!OWN->set_used && !LOCKED && NOW - OWN->set_at >= HOLD_MS) {
             OWN->set_used = 1;
@@ -926,7 +1007,11 @@ void c_read(u8 *record, int set_before)
        keeps a number made of all of it. Down is 0: one drawing takes ours away. */
     if (active) {
         const u8 shown[] = { OWN->kept[0], OWN->kept[1], OWN->kept[2], OWN->kept[4], OWN->sum, OWN->sel, OWN->page, OWN->line,
-                             POWER, FEET, GN_LOW, OWN->play };
+                             POWER, FEET, GN_LOW
+#ifndef NO_BOUNCE
+                             , OWN->play
+#endif
+                           };
         for (i = 0; i < (int)sizeof shown; i++)
             now = (now ^ shown[i]) * 0x01000193u;
         now = (now & 0x3FFFFFFFu) | 0x40000000u;
@@ -935,8 +1020,10 @@ void c_read(u8 *record, int set_before)
         *user_data(w[W_COUNT - 1]) = (obj *)(unsigned long)now;
         draw(active);
     }
+#ifndef NO_BOUNCE
     if (active && playing())
         game_time();
+#endif
 }
 
 /* A swipe. Up: the settings, or back. Down: back (on the main page it is Godox's panel that comes). */
@@ -944,8 +1031,10 @@ void c_read(u8 *record, int set_before)
 static void flip(int up)
 {
     no_game();
+#ifndef NO_BOUNCE
     if (up && !OWN->page)
         OWN->film_was = OWN->kept[0] & FILM;
+#endif
     OWN->page = up;
 }
 
@@ -1047,9 +1136,12 @@ int c_dial(int dir)
     own();
     if (!ours_now() || WHEEL_IDLE || LOCKED)
         return 0;                              /* the stock handler knows what to do, or not to */
+#ifndef NO_BOUNCE
     if (playing())
         bounce_dial(GAME, dir, NOW);
-    else if (OWN->page)
+    else
+#endif
+    if (OWN->page)
         change(OWN->line, dir);
     else if (OWN->sel & 1)
         shift(Q_APERTURE, dir);
@@ -1058,6 +1150,7 @@ int c_dial(int dir)
     return 1;
 }
 
+#ifndef NO_BOUNCE
 /* MENU. Returns 1 when it was for us: out of the game. Anywhere else it is Godox's. */
 int c_menu(void)
 {
@@ -1067,6 +1160,7 @@ int c_menu(void)
     no_game();
     return 1;
 }
+#endif
 
 /* Start-up, right after the firmware has unpacked its settings record. */
 void c_load(void)
@@ -1094,6 +1188,23 @@ int c_band(void)
 {
     return !talking() && FLASH_MODE == 1 && BAND_HOLD != 1 && *user_data(VALUE_BOX);
 }
+
+#if !defined(HOST_TEST) && defined(LV_OBJ_DEL) && defined(LV_OBJ_IS_VALID)
+void c_analog_free(void)
+{
+    obj *box = VALUE_BOX, *cur;
+    int i;
+    if (!box || !FW(LV_OBJ_IS_VALID, int, obj *)(box)) return;
+    cur = *user_data(box);
+    *user_data(box) = 0;
+    for (i = 0; i < W_COUNT && cur && (unsigned long)cur != 0xFFFFFFFFu; i++) {
+        obj *next = (i + 1 < W_COUNT) ? *user_data(cur) : 0;
+        if (FW(LV_OBJ_IS_VALID, int, obj *)(cur))
+            FW(LV_OBJ_DEL, void, obj *)(cur);
+        cur = next;
+    }
+}
+#endif
 
 /* What this build was made with; tools/build.py --verify reads it back. */
 #ifndef HOST_TEST

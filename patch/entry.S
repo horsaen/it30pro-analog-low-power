@@ -14,11 +14,24 @@
 @                trigger and in the saver
 @   +24  menu    in place of what the MENU key does, at the key scan's one jump to it
 
+#ifndef STOCK_UP_CHAIN
+#define STOCK_UP_CHAIN STOCK_UP
+#endif
+#ifndef STOCK_DOWN_CHAIN
+#define STOCK_DOWN_CHAIN STOCK_DOWN
+#endif
+#ifndef STOCK_UNPACK_CHAIN
+#define STOCK_UNPACK_CHAIN STOCK_UNPACK
+#endif
+
     .syntax unified
     .thumb
     .section .entry, "ax"
 
-    .global _entries
+    .global _entries, band, read, up, down, load, pack
+#ifndef NO_BOUNCE
+    .global menu
+#endif
     .thumb_func
 _entries:
     b.w     band
@@ -27,7 +40,9 @@ _entries:
     b.w     down
     b.w     load
     b.w     pack
+#ifndef NO_BOUNCE
     b.w     menu
+#endif
 
 @ The band: ours when c_band says so, else the stock drawer, untouched.
     .thumb_func
@@ -65,7 +80,7 @@ up:
     mov     r1, r0
     pop     {r0, lr}
     cbnz    r1, 9f
-    ldr     r12, =STOCK_UP + 1
+    ldr     r12, =STOCK_UP_CHAIN + 1
     bx      r12
     .thumb_func
 down:
@@ -75,10 +90,11 @@ down:
     mov     r1, r0
     pop     {r0, lr}
     cbnz    r1, 9f
-    ldr     r12, =STOCK_DOWN + 1
+    ldr     r12, =STOCK_DOWN_CHAIN + 1
     bx      r12
 9:  bx      lr
 
+#ifndef NO_BOUNCE
 @ MENU: out of the game when c_menu says it was for us, else what it always does.
     .thumb_func
 menu:
@@ -89,16 +105,25 @@ menu:
     ldr     r12, =STOCK_MENU + 1
     bx      r12
 1:  bx      lr
+#endif
 
-@ Start-up: the firmware unpacks its settings record as ever, then c_load takes
-@ our bits out of the record.
+@ Start-up: either call STOCK_UNPACK then c_load, or (when hooked at Test7's
+@ post-unpack tail jump) run c_load then jump to STOCK_UNPACK_TAIL.
     .thumb_func
 load:
+#ifdef STOCK_UNPACK_TAIL
+    push    {r0-r3, lr}
+    bl      c_load
+    pop     {r0-r3, lr}
+    ldr     r12, =STOCK_UNPACK_TAIL + 1
+    bx      r12
+#else
     push    {r4, lr}
     ldr     r12, =STOCK_UNPACK + 1
     blx     r12
     bl      c_load
     pop     {r4, pc}
+#endif
 
 @ Saving: the firmware packs its settings as ever, then c_pack adds our bits.
     .thumb_func
